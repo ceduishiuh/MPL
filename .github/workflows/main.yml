@@ -31,22 +31,79 @@ jobs:
 
       - name: Prepare web assets and Capacitor config
         run: |
-          mkdir -p www
-          if [ ! -f "www/index.html" ] && [ -f "index.html" ]; then
-            cp index.html www/index.html
-          fi
-          if [ ! -f "www/index.html" ]; then
-            echo "Error: Could not find www/index.html or index.html in repository root."
-            exit 1
-          fi
-          if [ ! -f "package.json" ]; then
-            npm init -y >/dev/null 2>&1
-            npm install --no-audit --no-fund @capacitor/core@^6.1.2 @capacitor/cli@^6.1.2 @capacitor/android@^6.1.2
-          else
-            npm install --no-audit --no-fund
-          fi
           node << 'EOF'
           const fs = require('fs');
+          const path = require('path');
+          const { execSync } = require('child_process');
+
+          function findFile(dir, predicate, depth = 0) {
+            if (depth > 4) return null;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (['.git', 'node_modules', 'android'].includes(entry.name)) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                const found = findFile(full, predicate, depth + 1);
+                if (found) return found;
+              } else if (predicate(entry.name, full)) {
+                return full;
+              }
+            }
+            return null;
+          }
+
+          if (!fs.existsSync('www/index.html')) {
+            const zipFile = fs.readdirSync('.').find((f) => f.toLowerCase().endsWith('.zip'));
+            if (zipFile) {
+              console.log('Extracting archive:', zipFile);
+              execSync('unzip -oq ' + JSON.stringify(zipFile), { stdio: 'inherit' });
+            }
+          }
+
+          fs.mkdirSync('www', { recursive: true });
+
+          if (!fs.existsSync('www/index.html')) {
+            const candidate =
+              (fs.existsSync('index.html') && 'index.html') ||
+              findFile('.', (_n, full) => full.replace(/\\/g, '/').endsWith('/www/index.html')) ||
+              findFile('.', (n) => n.toLowerCase() === 'index.html') ||
+              findFile('.', (n) => n.toLowerCase().endsWith('.html'));
+
+            if (candidate) {
+              console.log('Using HTML file:', candidate);
+              fs.copyFileSync(candidate, 'www/index.html');
+              const parentDir = path.dirname(candidate);
+              const baseDir = path.basename(parentDir) === 'www' ? path.dirname(parentDir) : parentDir;
+              if (baseDir !== '.' && !fs.existsSync('assets/android') && fs.existsSync(path.join(baseDir, 'assets/android'))) {
+                fs.cpSync(path.join(baseDir, 'assets'), 'assets', { recursive: true });
+              }
+              if (baseDir !== '.' && !fs.existsSync('capacitor.config.json') && fs.existsSync(path.join(baseDir, 'capacitor.config.json'))) {
+                fs.copyFileSync(path.join(baseDir, 'capacitor.config.json'), 'capacitor.config.json');
+              }
+              if (baseDir !== '.' && !fs.existsSync('package.json') && fs.existsSync(path.join(baseDir, 'package.json'))) {
+                fs.copyFileSync(path.join(baseDir, 'package.json'), 'package.json');
+              }
+            } else {
+              console.error('No .html file found in repository. Root contents:', fs.readdirSync('.'));
+              console.error('Upload index.html or your exported ZIP into this repo and re-run.');
+              process.exit(1);
+            }
+          }
+
+          if (!fs.existsSync('package.json')) {
+            fs.writeFileSync('package.json', JSON.stringify({
+              name: "mpl-manager",
+              version: "1.0.0",
+              private: true,
+              dependencies: {
+                '@capacitor/android': '^6.1.2',
+                '@capacitor/core': '^6.1.2'
+              },
+              devDependencies: {
+                '@capacitor/cli': '^6.1.2'
+              }
+            }, null, 2) + '\n');
+          }
+
           if (!fs.existsSync('capacitor.config.json') && !fs.existsSync('capacitor.config.ts')) {
             fs.writeFileSync('capacitor.config.json', JSON.stringify({
               appId: "com.mplmanager.game",
@@ -57,6 +114,10 @@ jobs:
             }, null, 2) + '\n');
           }
           EOF
+          npm install --no-audit --no-fund
+          if [ ! -d "node_modules/@capacitor/android" ]; then
+            npm install --no-audit --no-fund @capacitor/core@^6.1.2 @capacitor/cli@^6.1.2 @capacitor/android@^6.1.2
+          fi
 
       - name: Generate Android project
         run: |
